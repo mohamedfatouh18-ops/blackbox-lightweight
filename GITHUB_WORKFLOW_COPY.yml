@@ -1,0 +1,250 @@
+name: Build NewBlackbox & Send to Telegram
+
+on:
+  push:
+    branches: [ "**" ]
+  pull_request:
+    branches: [ "main", "master" ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build APK & AAR
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Free Disk Space (if low)
+        run: |
+          df -h
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android/sdk/system-images || true
+          df -h
+
+      - name: Set up JDK 17 & 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: |
+            21
+            17
+
+      - name: Setup Android SDK & NDK
+        uses: android-actions/setup-android@v3
+
+      - name: Ensure Compatible NDK Installed
+        run: |
+          echo "Checking Android SDK & NDK at $ANDROID_HOME..."
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;27.0.12077973" || true
+          NDK_PATH="$ANDROID_HOME/ndk/27.0.12077973"
+          if [ ! -d "$NDK_PATH" ]; then
+            INSTALLED_NDK=$(ls -1 "$ANDROID_HOME/ndk" 2>/dev/null | sort -V | tail -n 1 || true)
+            if [ -n "$INSTALLED_NDK" ]; then
+              NDK_PATH="$ANDROID_HOME/ndk/$INSTALLED_NDK"
+            fi
+          fi
+          echo "Using NDK at: $NDK_PATH"
+          echo "ANDROID_NDK_HOME=$NDK_PATH" >> $GITHUB_ENV
+          echo "ANDROID_NDK_ROOT=$NDK_PATH" >> $GITHUB_ENV
+          NDK_VER=$(basename "$NDK_PATH")
+          echo "Detected NDK version: $NDK_VER"
+          python3 -c "
+          p = 'build.gradle'
+          with open(p, 'r') as f:
+              s = f.read()
+          import re
+          s = re.sub(r'ndkVersion\s*=\s*[\x27\"][^\x27\"]+[\x27\"]', 'ndkVersion = \"$NDK_VER\"', s)
+          with open(p, 'w') as f:
+              f.write(s)
+          "
+
+      - name: Verify Gradle Wrapper and AGP Versions
+        run: |
+          chmod +x gradlew
+          python3 - << 'EOF'
+          import urllib.request
+          import re
+
+          gradle_candidates = ["8.11.1", "8.13", "8.14.3", "8.10.2"]
+          chosen_gradle = "8.11.1"
+          for ver in gradle_candidates:
+              url = f"https://services.gradle.org/distributions/gradle-{ver}-bin.zip"
+              try:
+                  req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0", "Range": "bytes=0-63"})
+                  with urllib.request.urlopen(req, timeout=15) as resp:
+                      if resp.status in (200, 206):
+                          chosen_gradle = ver
+                          print(f"Verified Gradle distribution: {url}")
+                          break
+              except Exception as e:
+                  print(f"Gradle {ver} check: {e}")
+
+          prop_path = "gradle/wrapper/gradle-wrapper.properties"
+          with open(prop_path, "r") as f:
+              props = f.read()
+          props = re.sub(
+              r"distributionUrl=.*",
+              f"distributionUrl=https\\://services.gradle.org/distributions/gradle-{chosen_gradle}-bin.zip",
+              props
+          )
+          with open(prop_path, "w") as f:
+              f.write(props)
+
+          agp_candidates = ["8.7.3", "8.9.1", "8.8.2", "8.6.1"]
+          chosen_agp = "8.7.3"
+          for ver in agp_candidates:
+              url = f"https://dl.google.com/dl/android/maven2/com/android/tools/build/gradle/{ver}/gradle-{ver}.pom"
+              try:
+                  req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+                  with urllib.request.urlopen(req, timeout=15) as resp:
+                      if resp.status == 200:
+                          chosen_agp = ver
+                          print(f"Verified AGP version: {ver}")
+                          break
+              except Exception as e:
+                  print(f"AGP {ver} check: {e}")
+
+          toml_path = "gradle/libs.versions.toml"
+          with open(toml_path, "r") as f:
+              toml = f.read()
+          toml = re.sub(r"agp\s*=\s*\"[^\"]+\"", f"agp = \"{chosen_agp}\"", toml)
+          with open(toml_path, "w") as f:
+              f.write(toml)
+          EOF
+
+      - name: Setup Gradle Cache
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-home-cache-cleanup: true
+
+      - name: Ensure Prebuilt microG Components
+        run: |
+          mkdir -p app/src/main/assets
+          python3 - << 'EOF'
+          import os, urllib.request
+
+          assets = {
+              "app/src/main/assets/GmsCore.apk": [
+                  "https://github.com/microg/GmsCore/releases/download/v0.3.6.244735/com.google.android.gms-244735000.apk",
+                  "https://github.com/microg/GmsCore/releases/download/v0.3.2.240913/com.google.android.gms-240913004.apk"
+              ],
+              "app/src/main/assets/FakeStore.apk": [
+                  "https://github.com/microg/GmsCore/releases/download/v0.3.6.244735/com.android.vending-84022600.apk",
+                  "https://github.com/microg/GmsCore/releases/download/v0.3.2.240913/com.android.vending-84022604.apk"
+              ]
+          }
+
+          for path, urls in assets.items():
+              valid = False
+              if os.path.exists(path) and os.path.getsize(path) > 10000:
+                  with open(path, "rb") as f:
+                      if f.read(2) == b"PK":
+                          valid = True
+                          print(f"{path} already present and valid ({os.path.getsize(path)} bytes)")
+              if not valid:
+                  for url in urls:
+                      try:
+                          print(f"Downloading {url} -> {path} ...")
+                          req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+                          with urllib.request.urlopen(req, timeout=60) as r:
+                              data = r.read()
+                          if len(data) > 10000 and data[:2] == b"PK":
+                              with open(path, "wb") as f:
+                                  f.write(data)
+                              print(f"Downloaded {path} ({len(data)} bytes)")
+                              break
+                      except Exception as e:
+                          print(f"Warning: {e}")
+          EOF
+          ls -lh app/src/main/assets/
+
+      - name: Ensure Valid Keystore Exists
+        run: |
+          if [ ! -f "app/keystore.jks" ]; then
+            echo "Generating fallback keystore.jks..."
+            keytool -genkeypair -v \
+              -keystore app/keystore.jks \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -alias newblackbox \
+              -dname "CN=NewBlackbox, OU=Android, O=NewBlackbox, L=Unknown, ST=Unknown, C=US" \
+              -storepass newblackbox123 \
+              -keypass newblackbox123
+          fi
+
+      - name: Build NewBlackbox APKs and Bcore AARs
+        run: |
+          echo "Default JAVA_HOME=$JAVA_HOME"
+          java -version
+          if ! ./gradlew assembleDebug assembleRelease --no-daemon --stacktrace; then
+            echo "Retrying build with JDK 21 ($JAVA_HOME_21_X64)..."
+            if [ -n "$JAVA_HOME_21_X64" ] && [ -d "$JAVA_HOME_21_X64" ]; then
+              export JAVA_HOME="$JAVA_HOME_21_X64"
+              export PATH="$JAVA_HOME/bin:$PATH"
+              java -version
+            fi
+            ./gradlew assembleDebug assembleRelease --no-daemon --stacktrace
+          fi
+
+      - name: Collect and Verify Built APKs & AARs
+        id: collect
+        run: |
+          mkdir -p dist/apk dist/aar
+          find app/build/outputs/apk -type f -name "*.apk" -exec cp -v {} dist/apk/ \;
+          find Bcore/build/outputs/aar -type f -name "*.aar" -exec cp -v {} dist/aar/ \; || true
+
+          echo "=== Verifying Built APKs ==="
+          APK_COUNT=$(find dist/apk -type f -name "*.apk" | wc -l)
+          if [ "$APK_COUNT" -eq 0 ]; then
+            echo "::error::No APKs were generated!"
+            exit 1
+          fi
+
+          for apk in dist/apk/*.apk; do
+            echo "Inspecting $apk ($(du -h "$apk" | cut -f1))..."
+            unzip -l "$apk" | grep -E "libblackbox\.so|GmsCore\.apk|FakeStore\.apk|classes[0-9]*\.dex"
+            if ! unzip -l "$apk" | grep -q "libblackbox.so"; then
+              echo "::error::$apk is missing native library libblackbox.so!"
+              exit 1
+            fi
+          done
+          ls -lh dist/apk/ dist/aar/
+
+      - name: Upload APKs Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NewBlackbox-APKs-${{ github.run_number }}
+          path: dist/apk/*.apk
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Upload Bcore AARs Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Bcore-AARs-${{ github.run_number }}
+          path: dist/aar/*.aar
+          if-no-files-found: warn
+          retention-days: 90
+
+      - name: Send APKs to Telegram (Optional)
+        if: env.TELEGRAM_BOT_TOKEN != '' && env.TELEGRAM_CHAT_ID != ''
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          for apk in dist/apk/*.apk; do
+            echo "Uploading $apk to Telegram..."
+            curl -sS -F chat_id="${TELEGRAM_CHAT_ID}" \
+              -F document=@"${apk}" \
+              -F caption="NewBlackbox Build #${{ github.run_number }} (${{ github.sha }})" \
+              "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendDocument"
+          done
