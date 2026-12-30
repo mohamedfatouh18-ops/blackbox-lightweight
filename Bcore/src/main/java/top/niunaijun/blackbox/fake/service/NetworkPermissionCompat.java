@@ -7,7 +7,6 @@ import top.niunaijun.blackbox.utils.Slog;
 
 public class NetworkPermissionCompat implements IInjectHook {
     private static final String TAG = "NetworkPermissionCompat";
-
     private static volatile boolean sInstalled;
 
     @Override
