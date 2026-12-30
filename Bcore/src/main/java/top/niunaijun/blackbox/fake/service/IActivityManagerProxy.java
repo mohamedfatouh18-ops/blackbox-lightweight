@@ -2,7 +2,6 @@ package top.niunaijun.blackbox.fake.service;
 
 import android.Manifest;
 import android.app.ActivityManager;
-import android.app.Application;
 import android.app.IServiceConnection;
 import android.content.ComponentName;
 import android.content.Context;
@@ -13,11 +12,11 @@ import android.content.pm.ProviderInfo;
 import android.content.pm.ResolveInfo;
 import android.os.IBinder;
 import android.os.IInterface;
-
+import android.util.Log;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
-
+import java.util.Objects;
 import black.android.app.BRActivityManagerNative;
 import black.android.app.BRActivityManagerOreo;
 import black.android.app.BRLoadedApkReceiverDispatcher;
@@ -49,17 +48,16 @@ import top.niunaijun.blackbox.proxy.record.ProxyBroadcastRecord;
 import top.niunaijun.blackbox.proxy.record.ProxyPendingRecord;
 import top.niunaijun.blackbox.utils.MethodParameterUtils;
 import top.niunaijun.blackbox.utils.Reflector;
-import top.niunaijun.blackbox.utils.Slog;
 import top.niunaijun.blackbox.utils.compat.ActivityManagerCompat;
 import top.niunaijun.blackbox.utils.compat.BuildCompat;
 import top.niunaijun.blackbox.utils.compat.ParceledListSliceCompat;
 import top.niunaijun.blackbox.utils.compat.TaskDescriptionCompat;
+import top.niunaijun.blackbox.utils.Slog;
 
 import static android.content.Context.RECEIVER_EXPORTED;
 import static android.content.Context.RECEIVER_NOT_EXPORTED;
 import static android.content.pm.PackageManager.GET_META_DATA;
 import static android.content.pm.PackageManager.PERMISSION_GRANTED;
-
 
 @ScanClass(ActivityManagerCommonProxy.class)
 public class IActivityManagerProxy extends ClassInvocationStub {
@@ -100,34 +98,27 @@ public class IActivityManagerProxy extends ClassInvocationStub {
         addMethodHook(new PkgMethodProxy("reportJunkFromApp"));
     }
 
-    private static Object getSafeReturnForType(Class<?> returnType) {
-        if (returnType == void.class || returnType == Void.class) {
-            return null;
-        }
-        if (returnType == int.class || returnType == Integer.class) {
-            return 0;
-        }
-        if (returnType == boolean.class || returnType == Boolean.class) {
-            return false;
-        }
-        if (returnType == long.class || returnType == Long.class) {
-            return 0L;
-        }
-        return null;
-    }
-
     @Override
     public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
         try {
             return super.invoke(proxy, method, args);
         } catch (SecurityException e) {
-            Slog.w(TAG, "ActivityManager invoke: SecurityException in " + method.getName() + ", returning safe default");
-            return getSafeReturnForType(method.getReturnType());
-        } catch (Throwable t) {
-            if (t instanceof SecurityException || (t.getCause() instanceof SecurityException)) {
-                return getSafeReturnForType(method.getReturnType());
+            String methodName = method.getName();
+            Slog.w(TAG, "ActivityManager invoke: SecurityException in " + methodName + ", returning safe default", e);
+            if (methodName.startsWith("set") || methodName.startsWith("update")) {
+                return null;
+            } else if (methodName.startsWith("get") || methodName.startsWith("query")) {
+                return null;
+            } else if (methodName.startsWith("start") || methodName.startsWith("bind")) {
+                return false;
+            } else if (methodName.startsWith("stop") || methodName.startsWith("unbind")) {
+                return true;
+            } else {
+                return null;
             }
-            throw t;
+        } catch (Exception e) {
+            Slog.e(TAG, "ActivityManager invoke: Unexpected error in " + method.getName(), e);
+            return super.invoke(proxy, method, args);
         }
     }
 
@@ -137,63 +128,49 @@ public class IActivityManagerProxy extends ClassInvocationStub {
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             int authIndex = getAuthIndex();
             Object auth = args[authIndex];
-            Object content;
-
+            Object content = null;
             if (auth instanceof String) {
                 if (ProxyManifest.isProxy((String) auth)) {
                     return method.invoke(who, args);
                 }
-
                 if (BuildCompat.isQ()) {
                     args[1] = BlackBoxCore.getHostPkg();
                 }
-
-                String authStr = (String) auth;
-                for (String singleAuth : authStr.split(";")) {
+                if (auth.equals("settings") || auth.equals("media")
+                        || auth.equals("telephony")
+                        || ((String) auth).contains("com.google.android.gms")
+                        || ((String) auth).contains("com.android.vending")
+                        || ((String) auth).contains("com.google.android.gsf")
+                        || auth.equals("com.google.android.gms.chimera")
+                        || auth.equals("com.huawei.android.launcher.settings")
+                        || auth.equals("com.hihonor.android.launcher.settings")) {
+                    content = method.invoke(who, args);
+                    ContentProviderDelegate.update(content, (String) auth);
+                    return content;
+                } else {
                     ProviderInfo providerInfo = BlackBoxCore.getBPackageManager()
-                            .resolveContentProvider(
-                                    singleAuth, GET_META_DATA, BActivityThread.getUserId());
-                    if (providerInfo != null) {
-                        IBinder providerBinder = null;
-                        if (BActivityThread.getAppPid() != -1) {
-                            AppConfig appConfig = BlackBoxCore.getBActivityManager()
-                                    .initProcess(
-                                            providerInfo.packageName,
-                                            providerInfo.processName,
-                                            BActivityThread.getUserId());
-                            if (appConfig != null) {
-                                if (appConfig.bpid != BActivityThread.getAppPid()) {
-                                    providerBinder = BlackBoxCore.getBActivityManager()
-                                            .acquireContentProviderClient(providerInfo);
-                                } else {
-                                    providerBinder = BActivityThread.currentActivityThread()
-                                            .acquireContentProviderClient(providerInfo);
-                                }
-                                args[authIndex] = ProxyManifest.getProxyAuthorities(appConfig.bpid);
-                                args[getUserIndex()] = BlackBoxCore.getHostUserId();
-                            }
-                        }
-                        if (providerBinder == null) {
-                            return null;
-                        }
-                        content = method.invoke(who, args);
-                        if (content != null) {
-                            Reflector.with(content).field("info").set(providerInfo);
-                            Reflector.with(content)
-                                    .field("provider")
-                                    .set(
-                                            new ContentProviderStub()
-                                                    .wrapper(
-                                                            BRContentProviderNative.get().asInterface(providerBinder),
-                                                            BlackBoxCore.getHostPkg()));
-                        }
-                        return content;
+                            .resolveContentProvider((String) auth, GET_META_DATA, BActivityThread.getUserId());
+                    if (providerInfo == null) {
+                        return null;
                     }
-                }
-
-                content = method.invoke(who, args);
-                if (content != null) {
-                    ContentProviderDelegate.update(content, authStr);
+                    IBinder providerBinder = null;
+                    if (BActivityThread.getAppPid() != -1) {
+                        AppConfig appConfig = BlackBoxCore.getBActivityManager()
+                                .initProcess(providerInfo.packageName, providerInfo.processName, BActivityThread.getUserId());
+                        if (appConfig.bpid != BActivityThread.getAppPid()) {
+                            providerBinder = BlackBoxCore.getBActivityManager()
+                                    .acquireContentProviderClient(providerInfo);
+                        }
+                        args[authIndex] = ProxyManifest.getProxyAuthorities(appConfig.bpid);
+                        args[getUserIndex()] = BlackBoxCore.getHostUserId();
+                    }
+                    if (providerBinder == null) return null;
+                    content = method.invoke(who, args);
+                    Reflector.with(content).field("info").set(providerInfo);
+                    Reflector.with(content).field("provider")
+                            .set(new ContentProviderStub().wrapper(
+                                    BRContentProviderNative.get().asInterface(providerBinder),
+                                    providerInfo.packageName));
                 }
                 return content;
             }
@@ -219,17 +196,18 @@ public class IActivityManagerProxy extends ClassInvocationStub {
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             Intent intent = (Intent) args[1];
             String resolvedType = (String) args[2];
-            ResolveInfo resolveInfo = BlackBoxCore.getBPackageManager().resolveService(intent, 0, resolvedType, BActivityThread.getUserId());
+            ResolveInfo resolveInfo = BlackBoxCore.getBPackageManager()
+                    .resolveService(intent, 0, resolvedType, BActivityThread.getUserId());
             if (resolveInfo == null) {
                 return method.invoke(who, args);
             }
-
             int requireForegroundIndex = getRequireForeground();
             boolean requireForeground = false;
             if (requireForegroundIndex != -1) {
                 requireForeground = (boolean) args[requireForegroundIndex];
             }
-            return BlackBoxCore.getBActivityManager().startService(intent, resolvedType, requireForeground, BActivityThread.getUserId());
+            return BlackBoxCore.getBActivityManager()
+                    .startService(intent, resolvedType, requireForeground, BActivityThread.getUserId());
         }
 
         public int getRequireForeground() {
@@ -247,9 +225,22 @@ public class IActivityManagerProxy extends ClassInvocationStub {
             try {
                 Intent intent = (Intent) args[1];
                 String resolvedType = (String) args[2];
-                return BlackBoxCore.getBActivityManager().stopService(intent, resolvedType, BActivityThread.getUserId());
-            } catch (Throwable e) {
-                return 0;
+                if (intent != null && intent.getComponent() != null) {
+                    String servicePackage = intent.getComponent().getPackageName();
+                    String currentPackage = BActivityThread.getAppPackageName();
+                    if (!servicePackage.equals(currentPackage)) {
+                        Slog.w(TAG, "StopService: Attempting to stop service from different package: " + servicePackage + " (current: " + currentPackage + "), returning false");
+                        return false;
+                    }
+                }
+                return BlackBoxCore.getBActivityManager()
+                        .stopService(intent, resolvedType, BActivityThread.getUserId());
+            } catch (SecurityException e) {
+                Slog.w(TAG, "StopService: SecurityException caught, returning false", e);
+                return false;
+            } catch (Exception e) {
+                Slog.e(TAG, "StopService: Error stopping service", e);
+                return false;
             }
         }
     }
@@ -261,9 +252,21 @@ public class IActivityManagerProxy extends ClassInvocationStub {
             try {
                 ComponentName componentName = (ComponentName) args[0];
                 IBinder token = (IBinder) args[1];
-                BlackBoxCore.getBActivityManager().stopServiceToken(componentName, token, BActivityThread.getUserId());
+                if (componentName != null) {
+                    String servicePackage = componentName.getPackageName();
+                    String currentPackage = BActivityThread.getAppPackageName();
+                    if (!servicePackage.equals(currentPackage)) {
+                        Slog.w(TAG, "StopServiceToken: Attempting to stop service from different package: " + servicePackage + " (current: " + currentPackage + "), returning true");
+                        return true;
+                    }
+                }
+                return BlackBoxCore.getBActivityManager()
+                        .stopServiceToken(componentName, token, BActivityThread.getUserId());
+            } catch (SecurityException e) {
+                Slog.w(TAG, "StopServiceToken: SecurityException caught, returning true", e);
                 return true;
-            } catch (Throwable e) {
+            } catch (Exception e) {
+                Slog.e(TAG, "StopServiceToken: Error stopping service token", e);
                 return true;
             }
         }
@@ -273,7 +276,23 @@ public class IActivityManagerProxy extends ClassInvocationStub {
     public static class SetActivityLocusContext extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            return null;
+            try {
+                if (args != null && args.length >= 2) {
+                    String targetPackage = (String) args[1];
+                    String currentPackage = BActivityThread.getAppPackageName();
+                    if (targetPackage != null && !targetPackage.equals(currentPackage)) {
+                        Slog.w(TAG, "SetActivityLocusContext: Attempting to set locus context for different package: " + targetPackage + " (current: " + currentPackage + "), returning success");
+                        return null;
+                    }
+                }
+                return method.invoke(who, args);
+            } catch (SecurityException e) {
+                Slog.w(TAG, "SetActivityLocusContext: SecurityException caught, returning success", e);
+                return null;
+            } catch (Exception e) {
+                Slog.e(TAG, "SetActivityLocusContext: Error setting locus context", e);
+                return null;
+            }
         }
     }
 
@@ -282,61 +301,49 @@ public class IActivityManagerProxy extends ClassInvocationStub {
             Intent intent = (Intent) args[2];
             String resolvedType = (String) args[3];
             IServiceConnection connection = (IServiceConnection) args[4];
-
             if (intent == null) {
+                Slog.w(TAG, "BindServiceCommon: Intent is null, proceeding with original call");
                 return method.invoke(who, args);
             }
-
             int userId = intent.getIntExtra("_B_|_UserId", -1);
             userId = userId == -1 ? BActivityThread.getUserId() : userId;
-            ResolveInfo resolveInfo = BlackBoxCore.getBPackageManager().resolveService(intent, 0, resolvedType, userId);
+            ResolveInfo resolveInfo = BlackBoxCore.getBPackageManager()
+                    .resolveService(intent, 0, resolvedType, userId);
             if (resolveInfo != null || AppSystemEnv.isOpenPackage(intent.getComponent())) {
-                Intent proxyIntent = BlackBoxCore.getBActivityManager().bindService(intent,
-                        connection == null ? null : connection.asBinder(),
-                        resolvedType,
-                        userId);
+                Intent proxyIntent = BlackBoxCore.getBActivityManager()
+                        .bindService(intent, connection == null ? null : connection.asBinder(), resolvedType, userId);
                 if (connection != null) {
                     if (intent.getComponent() == null && resolveInfo != null) {
-                        intent.setComponent(new ComponentName(resolveInfo.serviceInfo.packageName, resolveInfo.serviceInfo.name));
+                        intent.setComponent(new ComponentName(resolveInfo.serviceInfo.packageName,
+                                resolveInfo.serviceInfo.name));
                     }
                     IServiceConnection proxy = ServiceConnectionDelegate.createProxy(connection, intent);
                     args[4] = proxy;
-
-                    WeakReference<?> weakReference = BRLoadedApkServiceDispatcherInnerConnection.get(connection).mDispatcher();
+                    WeakReference weakReference = BRLoadedApkServiceDispatcherInnerConnection
+                            .get(connection).mDispatcher();
                     if (weakReference != null) {
                         BRLoadedApkServiceDispatcher.get(weakReference.get())._set_mConnection(proxy);
                     }
                 }
-
-                if (proxyIntent != null && proxyIntent.getComponent() != null &&
-                        proxyIntent.getComponent().getPackageName().equals(BlackBoxCore.getHostPkg())) {
+                if (proxyIntent != null && proxyIntent.getComponent() != null
+                        && proxyIntent.getComponent().getPackageName().equals(BlackBoxCore.getHostPkg())) {
                     int flagsIndex = getFlagsIndex(args);
                     if (flagsIndex >= 0) {
-                        if (args[flagsIndex] instanceof Long) {
-                            long flags = (Long) args[flagsIndex];
-                            flags &= ~((long) Context.BIND_EXTERNAL_SERVICE);
-                            args[flagsIndex] = flags;
-                        } else {
-                            int flags = MethodParameterUtils.toInt(args[flagsIndex]);
-                            flags &= ~Context.BIND_EXTERNAL_SERVICE;
-                            args[flagsIndex] = flags;
-                        }
+                        int flags = MethodParameterUtils.toInt(args[flagsIndex]);
+                        flags &= ~Context.BIND_EXTERNAL_SERVICE;
+                        args[flagsIndex] = flags;
                     }
                 }
-                if (callingPackageIndex >= 0 && callingPackageIndex < args.length && args[callingPackageIndex] instanceof String) {
-                    args[callingPackageIndex] = BlackBoxCore.getHostPkg();
-                }
-                MethodParameterUtils.replaceFirstAppPkg(args);
-
+                args[callingPackageIndex] = BlackBoxCore.getHostPkg();
                 if (proxyIntent != null) {
                     args[2] = proxyIntent;
                     return method.invoke(who, args);
                 }
             }
             return method.invoke(who, args);
-        } catch (Throwable e) {
-            Slog.e(TAG, "BindServiceCommon error: " + e.getMessage());
-            return 0;
+        } catch (Exception e) {
+            Slog.e(TAG, "BindServiceCommon: Unexpected error", e);
+            return method.invoke(who, args);
         }
     }
 
@@ -359,7 +366,7 @@ public class IActivityManagerProxy extends ClassInvocationStub {
 
         @Override
         protected boolean isEnable() {
-            return BlackBoxCore.get().isBlackProcess();
+            return BlackBoxCore.get().isBlackProcess() || BlackBoxCore.get().isServerProcess();
         }
     }
 
@@ -372,7 +379,7 @@ public class IActivityManagerProxy extends ClassInvocationStub {
 
         @Override
         protected boolean isEnable() {
-            return BlackBoxCore.get().isBlackProcess();
+            return BlackBoxCore.get().isBlackProcess() || BlackBoxCore.get().isServerProcess();
         }
     }
 
@@ -386,7 +393,7 @@ public class IActivityManagerProxy extends ClassInvocationStub {
 
         @Override
         protected boolean isEnable() {
-            return BlackBoxCore.get().isBlackProcess();
+            return BlackBoxCore.get().isBlackProcess() || BlackBoxCore.get().isServerProcess();
         }
     }
 
@@ -398,8 +405,10 @@ public class IActivityManagerProxy extends ClassInvocationStub {
             if (iServiceConnection == null) {
                 return method.invoke(who, args);
             }
-            BlackBoxCore.getBActivityManager().unbindService(iServiceConnection.asBinder(), BActivityThread.getUserId());
-            ServiceConnectionDelegate delegate = ServiceConnectionDelegate.getDelegate(iServiceConnection.asBinder());
+            BlackBoxCore.getBActivityManager()
+                    .unbindService(iServiceConnection.asBinder(), BActivityThread.getUserId());
+            ServiceConnectionDelegate delegate = ServiceConnectionDelegate
+                    .getDelegate(iServiceConnection.asBinder());
             if (delegate != null) {
                 args[0] = delegate;
             }
@@ -411,7 +420,8 @@ public class IActivityManagerProxy extends ClassInvocationStub {
     public static class GetRunningAppProcesses extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            RunningAppProcessInfo runningAppProcesses = BActivityManager.get().getRunningAppProcesses(BActivityThread.getAppPackageName(), BActivityThread.getUserId());
+            RunningAppProcessInfo runningAppProcesses = BActivityManager.get()
+                    .getRunningAppProcesses(BActivityThread.getAppPackageName(), BActivityThread.getUserId());
             if (runningAppProcesses == null) {
                 return new ArrayList<>();
             }
@@ -423,7 +433,8 @@ public class IActivityManagerProxy extends ClassInvocationStub {
     public static class GetServices extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            RunningServiceInfo runningServices = BActivityManager.get().getRunningServices(BActivityThread.getAppPackageName(), BActivityThread.getUserId());
+            RunningServiceInfo runningServices = BActivityManager.get()
+                    .getRunningServices(BActivityThread.getAppPackageName(), BActivityThread.getUserId());
             if (runningServices == null) {
                 return new ArrayList<>();
             }
@@ -438,13 +449,13 @@ public class IActivityManagerProxy extends ClassInvocationStub {
             int type = (int) args[0];
             Intent[] intents = (Intent[]) args[getIntentsIndex(args)];
             MethodParameterUtils.replaceFirstAppPkg(args);
-
             for (int i = 0; i < intents.length; i++) {
                 Intent intent = intents[i];
                 switch (type) {
                     case ActivityManagerCompat.INTENT_SENDER_ACTIVITY:
                         Intent shadow = new Intent();
-                        shadow.setComponent(new ComponentName(BlackBoxCore.getHostPkg(), ProxyManifest.getProxyPendingActivity(BActivityThread.getAppPid())));
+                        shadow.setComponent(new ComponentName(BlackBoxCore.getHostPkg(),
+                                ProxyManifest.getProxyPendingActivity(BActivityThread.getAppPid())));
                         ProxyPendingRecord.saveStub(shadow, intent, BActivityThread.getUserId());
                         intents[i] = shadow;
                         break;
@@ -452,11 +463,13 @@ public class IActivityManagerProxy extends ClassInvocationStub {
             }
             IInterface invoke = (IInterface) method.invoke(who, args);
             if (invoke != null) {
-                String[] packagesForUid = BPackageManager.get().getPackagesForUid(BActivityThread.getCallingBUid());
+                String[] packagesForUid = BPackageManager.get()
+                        .getPackagesForUid(BActivityThread.getCallingBUid());
                 if (packagesForUid.length < 1) {
                     packagesForUid = new String[]{BlackBoxCore.getHostPkg()};
                 }
-                BlackBoxCore.getBActivityManager().getIntentSender(invoke.asBinder(), packagesForUid[0], BActivityThread.getCallingBUid());
+                BlackBoxCore.getBActivityManager()
+                        .getIntentSender(invoke.asBinder(), packagesForUid[0], BActivityThread.getCallingBUid());
             }
             return invoke;
         }
@@ -480,7 +493,8 @@ public class IActivityManagerProxy extends ClassInvocationStub {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             IInterface invoke = (IInterface) args[0];
-            return BlackBoxCore.getBActivityManager().getPackageForIntentSender(invoke.asBinder());
+            return BlackBoxCore.getBActivityManager()
+                    .getPackageForIntentSender(invoke.asBinder());
         }
     }
 
@@ -489,7 +503,8 @@ public class IActivityManagerProxy extends ClassInvocationStub {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             IInterface invoke = (IInterface) args[0];
-            return BlackBoxCore.getBActivityManager().getUidForIntentSender(invoke.asBinder());
+            return BlackBoxCore.getBActivityManager()
+                    .getUidForIntentSender(invoke.asBinder());
         }
     }
 
@@ -512,12 +527,10 @@ public class IActivityManagerProxy extends ClassInvocationStub {
             int intentIndex = getIntentIndex(args);
             Intent intent = (Intent) args[intentIndex];
             String resolvedType = (String) args[intentIndex + 1];
-            Intent proxyIntent = BlackBoxCore.getBActivityManager().sendBroadcast(intent, resolvedType, BActivityThread.getUserId());
+            Intent proxyIntent = BlackBoxCore.getBActivityManager()
+                    .sendBroadcast(intent, resolvedType, BActivityThread.getUserId());
             if (proxyIntent != null) {
-                Application app = BActivityThread.getApplication();
-                if (app != null) {
-                    proxyIntent.setExtrasClassLoader(app.getClassLoader());
-                }
+                proxyIntent.setExtrasClassLoader(BActivityThread.getApplication().getClassLoader());
                 ProxyBroadcastRecord.saveStub(proxyIntent, intent, BActivityThread.getUserId());
                 args[intentIndex] = proxyIntent;
             }
@@ -572,7 +585,9 @@ public class IActivityManagerProxy extends ClassInvocationStub {
             MethodParameterUtils.replaceLastAppPkg(args);
             Intent intent = (Intent) args[0];
             String resolvedType = (String) args[1];
-            return BlackBoxCore.getBActivityManager().peekService(intent, resolvedType, BActivityThread.getUserId());
+            IBinder peek = BlackBoxCore.getBActivityManager()
+                    .peekService(intent, resolvedType, BActivityThread.getUserId());
+            return peek;
         }
     }
 
@@ -580,7 +595,7 @@ public class IActivityManagerProxy extends ClassInvocationStub {
     public static class SendIntentSender extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            return 0;
+            return method.invoke(who, args);
         }
     }
 
@@ -593,18 +608,16 @@ public class IActivityManagerProxy extends ClassInvocationStub {
             if (args[receiverIndex] != null) {
                 IIntentReceiver intentReceiver = (IIntentReceiver) args[receiverIndex];
                 IIntentReceiver proxy = InnerReceiverDelegate.createProxy(intentReceiver);
-
-                WeakReference<?> weakReference = BRLoadedApkReceiverDispatcherInnerReceiver.get(intentReceiver).mDispatcher();
+                WeakReference weakReference = BRLoadedApkReceiverDispatcherInnerReceiver
+                        .get(intentReceiver).mDispatcher();
                 if (weakReference != null) {
                     BRLoadedApkReceiverDispatcher.get(weakReference.get())._set_mIIntentReceiver(proxy);
                 }
-
                 args[receiverIndex] = proxy;
             }
             if (args[getPermissionIndex()] != null) {
                 args[getPermissionIndex()] = null;
             }
-
             if (BuildCompat.isU()) {
                 int flagsIndex = args.length - 1;
                 int flags = (int) args[flagsIndex];
@@ -613,7 +626,6 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                 }
                 args[flagsIndex] = flags;
             }
-
             return method.invoke(who, args);
         }
 
@@ -641,12 +653,11 @@ public class IActivityManagerProxy extends ClassInvocationStub {
             if (args[receiverIndex] != null) {
                 IIntentReceiver intentReceiver = (IIntentReceiver) args[receiverIndex];
                 IIntentReceiver proxy = InnerReceiverDelegate.createProxy(intentReceiver);
-
-                WeakReference<?> weakReference = BRLoadedApkReceiverDispatcherInnerReceiver.get(intentReceiver).mDispatcher();
+                WeakReference weakReference = BRLoadedApkReceiverDispatcherInnerReceiver
+                        .get(intentReceiver).mDispatcher();
                 if (weakReference != null) {
                     BRLoadedApkReceiverDispatcher.get(weakReference.get())._set_mIIntentReceiver(proxy);
                 }
-
                 args[receiverIndex] = proxy;
             }
             int permissionIndex = 4;
@@ -692,7 +703,9 @@ public class IActivityManagerProxy extends ClassInvocationStub {
     public static class getCurrentUser extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            return BRUserInfo.get()._new(BActivityThread.getUserId(), "BlackBox", BRUserInfo.get().FLAG_PRIMARY());
+            Object blackBox = BRUserInfo.get()._new(BActivityThread.getUserId(), "BlackBox",
+                    BRUserInfo.get().FLAG_PRIMARY());
+            return blackBox;
         }
     }
 
@@ -703,9 +716,15 @@ public class IActivityManagerProxy extends ClassInvocationStub {
             MethodParameterUtils.replaceLastUid(args);
             String permission = (String) args[0];
             if (permission.equals(Manifest.permission.ACCOUNT_MANAGER)
-                    || permission.equals(Manifest.permission.SEND_SMS)
-                    || isAudioPermission(permission)
-                    || isStorageOrMediaPermission(permission)) {
+                    || permission.equals(Manifest.permission.SEND_SMS)) {
+                return PackageManager.PERMISSION_GRANTED;
+            }
+            if (isAudioPermission(permission)) {
+                Slog.d(TAG, "ActivityManager checkPermission: Granting audio permission: " + permission);
+                return PackageManager.PERMISSION_GRANTED;
+            }
+            if (isStorageOrMediaPermission(permission)) {
+                Slog.d(TAG, "ActivityManager checkPermission: Granting storage/media permission: " + permission);
                 return PackageManager.PERMISSION_GRANTED;
             }
             return method.invoke(who, args);
@@ -717,69 +736,39 @@ public class IActivityManagerProxy extends ClassInvocationStub {
         return permission.equals(Manifest.permission.RECORD_AUDIO)
                 || permission.equals(Manifest.permission.CAPTURE_AUDIO_OUTPUT)
                 || permission.equals(Manifest.permission.MODIFY_AUDIO_SETTINGS)
-                || permission.startsWith("android.permission.FOREGROUND_SERVICE");
-    }
-
-    @ProxyMethod("checkUriPermission")
-    public static class checkUriPermission extends MethodHook {
-        @Override
-        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            return PERMISSION_GRANTED;
-        }
+                || permission.equals("android.permission.FOREGROUND_SERVICE_MICROPHONE")
+                || permission.equals("android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION")
+                || permission.equals("android.permission.FOREGROUND_SERVICE_CAMERA")
+                || permission.equals("android.permission.FOREGROUND_SERVICE_LOCATION")
+                || permission.equals("android.permission.FOREGROUND_SERVICE_HEALTH")
+                || permission.equals("android.permission.FOREGROUND_SERVICE_DATA_SYNC")
+                || permission.equals("android.permission.FOREGROUND_SERVICE_SPECIAL_USE")
+                || permission.equals("android.permission.FOREGROUND_SERVICE_SYSTEM_EXEMPTED")
+                || permission.equals("android.permission.FOREGROUND_SERVICE_PHONE_CALL")
+                || permission.equals("android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE");
     }
 
     private static boolean isStorageOrMediaPermission(String permission) {
         if (permission == null) return false;
-        return permission.equals(Manifest.permission.READ_EXTERNAL_STORAGE)
-                || permission.equals(Manifest.permission.WRITE_EXTERNAL_STORAGE)
-                || permission.startsWith("android.permission.READ_MEDIA")
-                || permission.equals(Manifest.permission.ACCESS_MEDIA_LOCATION);
-    }
-
-    @ProxyMethod("setTaskDescription")
-    public static class SetTaskDescription extends MethodHook {
-        @Override
-        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            ActivityManager.TaskDescription td = (ActivityManager.TaskDescription) args[1];
-            args[1] = TaskDescriptionCompat.fix(td);
-            return method.invoke(who, args);
+        if (permission.equals(Manifest.permission.READ_EXTERNAL_STORAGE)
+                || permission.equals(Manifest.permission.WRITE_EXTERNAL_STORAGE)) {
+            return true;
         }
-    }
-
-    @ProxyMethod("setRequestedOrientation")
-    public static class setRequestedOrientation extends MethodHook {
-        @Override
-        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            try {
-                return method.invoke(who, args);
-            } catch (Throwable e) {
-                e.printStackTrace();
-            }
-            return 0;
+        if (permission.equals(Manifest.permission.READ_MEDIA_AUDIO)
+                || permission.equals(Manifest.permission.READ_MEDIA_VIDEO)
+                || permission.equals(Manifest.permission.READ_MEDIA_IMAGES)
+                || permission.equals("android.permission.READ_MEDIA_VISUAL")
+                || permission.equals("android.permission.READ_MEDIA_AURAL")
+                || permission.equals(Manifest.permission.ACCESS_MEDIA_LOCATION)) {
+            return true;
         }
-    }
-
-    @ProxyMethod("registerUidObserver")
-    public static class registerUidObserver extends MethodHook {
-        @Override
-        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            return 0;
+        if (permission.equals("android.permission.READ_MEDIA_AUDIO_USER_SELECTED")
+                || permission.equals("android.permission.READ_MEDIA_VIDEO_USER_SELECTED")
+                || permission.equals("android.permission.READ_MEDIA_IMAGES_USER_SELECTED")
+                || permission.equals("android.permission.READ_MEDIA_VISUAL_USER_SELECTED")
+                || permission.equals("android.permission.READ_MEDIA_AURAL_USER_SELECTED")) {
+            return true;
         }
-    }
-
-    @ProxyMethod("unregisterUidObserver")
-    public static class unregisterUidObserver extends MethodHook {
-        @Override
-        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            return 0;
-        }
-    }
-
-    @ProxyMethod("updateConfiguration")
-    public static class updateConfiguration extends MethodHook {
-        @Override
-        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            return 0;
-        }
+        return false;
     }
 }
