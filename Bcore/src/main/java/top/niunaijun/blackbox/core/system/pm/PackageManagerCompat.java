@@ -9,21 +9,22 @@ import android.content.pm.FeatureInfo;
 import android.content.pm.InstrumentationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
-import android.content.pm.PackageParser;
 import android.content.pm.PermissionInfo;
 import android.content.pm.ProviderInfo;
 import android.content.pm.ServiceInfo;
+import android.content.pm.Signature;
 import android.content.res.AssetManager;
 import android.content.res.Resources;
 import android.os.Build;
+import android.text.TextUtils;
+import java.io.File;
 import java.util.HashSet;
 import java.util.Set;
 import black.android.content.pm.BRApplicationInfoL;
 import black.android.content.pm.BRApplicationInfoN;
-import black.android.content.pm.BRPackageParserSigningDetails;
-import black.android.content.pm.BRSigningInfo;
 import black.android.content.res.BRAssetManager;
 import top.niunaijun.blackbox.BlackBoxCore;
+import top.niunaijun.blackbox.core.GmsCore;
 import top.niunaijun.blackbox.core.env.AppSystemEnv;
 import top.niunaijun.blackbox.core.env.BEnvironment;
 import top.niunaijun.blackbox.entity.pm.InstallOption;
@@ -33,6 +34,28 @@ import top.niunaijun.blackbox.utils.compat.BuildCompat;
 
 @SuppressLint({"SdCardPath", "NewApi"})
 public class PackageManagerCompat {
+
+    private static final ThreadLocal<Boolean> sInHostLookup = new ThreadLocal<Boolean>() {
+        @Override
+        protected Boolean initialValue() {
+            return Boolean.FALSE;
+        }
+    };
+
+    private static Signature[] getSpoofedSignatures(BPackage p) {
+        if (p == null) return null;
+        if (p.mAppMetaData != null && p.mAppMetaData.containsKey("fake-signature")) {
+            String fakeSig = p.mAppMetaData.getString("fake-signature");
+            if (!TextUtils.isEmpty(fakeSig)) {
+                return new Signature[]{new Signature(fakeSig)};
+            }
+        }
+        if (GmsCore.isGoogleAppOrService(p.packageName)) {
+            return GmsCore.getGoogleSignatures();
+        }
+        return null;
+    }
+
     public static PackageInfo generatePackageInfo(BPackageSettings ps, int flags, BPackageUserState state, int userId) {
         if (ps == null) {
             return null;
@@ -91,7 +114,10 @@ public class PackageManagerCompat {
                 final ActivityInfo[] res = new ActivityInfo[N];
                 for (int i = 0; i < N; i++) {
                     final BPackage.Activity a = p.activities.get(i);
-                    res[num++] = generateActivityInfo(a, flags, state, userId);
+                    ActivityInfo ai = generateActivityInfo(a, flags, state, userId);
+                    if (ai != null) {
+                        res[num++] = ai;
+                    }
                 }
                 pi.activities = ArrayUtils.trimToSize(res, num);
             }
@@ -104,7 +130,10 @@ public class PackageManagerCompat {
                 final ActivityInfo[] res = new ActivityInfo[N];
                 for (int i = 0; i < N; i++) {
                     final BPackage.Activity a = p.receivers.get(i);
-                    res[num++] = generateActivityInfo(a, flags, state, userId);
+                    ActivityInfo ai = generateActivityInfo(a, flags, state, userId);
+                    if (ai != null) {
+                        res[num++] = ai;
+                    }
                 }
                 pi.receivers = ArrayUtils.trimToSize(res, num);
             }
@@ -119,13 +148,7 @@ public class PackageManagerCompat {
                     final BPackage.Service s = p.services.get(i);
                     ServiceInfo serviceInfo = generateServiceInfo(s, flags, state, userId);
                     if (serviceInfo == null) continue;
-                    if ((flags & PackageManager.GET_META_DATA) != 0) {
-                        if (serviceInfo.metaData != null) {
-                            res[num++] = serviceInfo;
-                        }
-                    } else {
-                        res[num++] = serviceInfo;
-                    }
+                    res[num++] = serviceInfo;
                 }
                 pi.services = ArrayUtils.trimToSize(res, num);
             }
@@ -152,7 +175,8 @@ public class PackageManagerCompat {
             if (N > 0) {
                 pi.instrumentation = new InstrumentationInfo[N];
                 for (int i = 0; i < N; i++) {
-                    pi.instrumentation[i] = generateInstrumentationInfo(p.instrumentation.get(i), flags);
+                    pi.instrumentation[i] = generateInstrumentationInfo(
+                            p.instrumentation.get(i), flags);
                 }
             }
         }
@@ -173,29 +197,28 @@ public class PackageManagerCompat {
                 for (int i = 0; i < N; i++) {
                     final String perm = p.requestedPermissions.get(i);
                     pi.requestedPermissions[i] = perm;
+                    pi.requestedPermissionsFlags[i] = PackageInfo.REQUESTED_PERMISSION_GRANTED;
                 }
             }
         }
-        PackageInfo base = null;
-        try {
-            base = BlackBoxCore.getContext().getPackageManager().getPackageInfo(p.packageName, flags);
-        } catch (PackageManager.NameNotFoundException ignored) {
-        }
-        if ((flags & PackageManager.GET_SIGNATURES) != 0) {
-            if (base == null) {
-                pi.signatures = p.mSignatures;
-            } else {
-                pi.signatures = base.signatures;
+        Signature[] spoofedSigs = getSpoofedSignatures(p);
+        if (spoofedSigs != null) {
+            pi.signatures = spoofedSigs;
+            if (BuildCompat.isPie()) {
+                pi.signingInfo = GmsCore.createSigningInfo(spoofedSigs);
             }
-        }
-        if (BuildCompat.isPie()) {
-            if ((flags & PackageManager.GET_SIGNING_CERTIFICATES) != 0) {
-                if (base == null) {
-                    PackageParser.SigningDetails signingDetails = PackageParser.SigningDetails.UNKNOWN;
-                    BRPackageParserSigningDetails.get(signingDetails)._set_signatures(p.mSigningDetails.signatures);
-                    pi.signingInfo = BRSigningInfo.get()._new(signingDetails);
-                } else {
-                    pi.signingInfo = base.signingInfo;
+        } else {
+            if ((flags & PackageManager.GET_SIGNATURES) != 0) {
+                if (p.mSignatures != null && p.mSignatures.length > 0) {
+                    pi.signatures = p.mSignatures;
+                } else if (p.mSigningDetails != null && p.mSigningDetails.signatures != null) {
+                    pi.signatures = p.mSigningDetails.signatures;
+                }
+            }
+            if (BuildCompat.isPie() && (flags & PackageManager.GET_SIGNING_CERTIFICATES) != 0) {
+                Signature[] sigs = p.mSigningDetails != null ? p.mSigningDetails.signatures : p.mSignatures;
+                if (sigs != null && sigs.length > 0) {
+                    pi.signingInfo = GmsCore.createSigningInfo(sigs);
                 }
             }
         }
@@ -209,6 +232,10 @@ public class PackageManagerCompat {
         ActivityInfo ai = new ActivityInfo(a.info);
         ai.metaData = a.metaData;
         ai.processName = BPackageManagerService.fixProcessName(ai.packageName, ai.processName);
+        if (GmsCore.isGoogleAppOrService(ai.packageName)) {
+            ai.processName = ai.packageName;
+            ai.exported = true;
+        }
         ai.applicationInfo = generateApplicationInfo(a.owner, flags, state, userId);
         return ai;
     }
@@ -220,6 +247,10 @@ public class PackageManagerCompat {
         ServiceInfo si = new ServiceInfo(s.info);
         si.metaData = s.metaData;
         si.processName = BPackageManagerService.fixProcessName(si.packageName, si.processName);
+        if (GmsCore.isGoogleAppOrService(si.packageName)) {
+            si.processName = si.packageName;
+            si.exported = true;
+        }
         si.applicationInfo = generateApplicationInfo(s.owner, flags, state, userId);
         return si;
     }
@@ -232,6 +263,10 @@ public class PackageManagerCompat {
         if (pi.authority == null) return null;
         pi.metaData = p.metaData;
         pi.processName = BPackageManagerService.fixProcessName(pi.packageName, pi.processName);
+        if (GmsCore.isGoogleAppOrService(pi.packageName)) {
+            pi.processName = pi.packageName;
+            pi.exported = true;
+        }
         if ((flags & PackageManager.GET_URI_PERMISSION_PATTERNS) == 0) {
             pi.uriPermissionPatterns = null;
         }
@@ -265,32 +300,82 @@ public class PackageManagerCompat {
         }
         ApplicationInfo baseApplication;
         try {
-            baseApplication = BlackBoxCore.getPackageManager()
-                    .getApplicationInfo(BlackBoxCore.getHostPkg(), flags);
+            baseApplication = BlackBoxCore.getContext().getApplicationInfo();
         } catch (Exception e) {
             return null;
         }
         String sourceDir = p.baseCodePath;
         if (p.applicationInfo == null) {
-            p.applicationInfo = BlackBoxCore.getPackageManager()
-                    .getPackageArchiveInfo(sourceDir, 0).applicationInfo;
+            if (!Boolean.TRUE.equals(sInHostLookup.get())) {
+                sInHostLookup.set(Boolean.TRUE);
+                try {
+                    PackageInfo archiveInfo = BlackBoxCore.getPackageManager().getPackageArchiveInfo(sourceDir, 0);
+                    if (archiveInfo != null) {
+                        p.applicationInfo = archiveInfo.applicationInfo;
+                    }
+                } catch (Throwable ignored) {
+                } finally {
+                    sInHostLookup.set(Boolean.FALSE);
+                }
+            }
+            if (p.applicationInfo == null) {
+                p.applicationInfo = new ApplicationInfo();
+                p.applicationInfo.packageName = p.packageName;
+            }
         }
         ApplicationInfo ai = new ApplicationInfo(p.applicationInfo);
         if ((flags & PackageManager.GET_META_DATA) != 0) {
             ai.metaData = p.mAppMetaData;
         }
         ai.dataDir = BEnvironment.getDataDir(ai.packageName, userId).getAbsolutePath();
-        if (!p.installOption.isFlag(InstallOption.FLAG_SYSTEM)) {
-            ai.nativeLibraryDir = BEnvironment.getAppLibDir(ai.packageName).getAbsolutePath();
+        File extractedLibDir = BEnvironment.getAppLibDir(ai.packageName);
+        if (p.installOption != null && !p.installOption.isFlag(InstallOption.FLAG_SYSTEM)) {
+            ai.nativeLibraryDir = extractedLibDir.getAbsolutePath();
+            ai.splitSourceDirs = null;
+            ai.splitPublicSourceDirs = null;
+        } else {
+            if (!Boolean.TRUE.equals(sInHostLookup.get())) {
+                sInHostLookup.set(Boolean.TRUE);
+                try {
+                    ApplicationInfo hostAi = BlackBoxCore.getPackageManager().getApplicationInfo(p.packageName, 0);
+                    if (hostAi != null) {
+                        if (hostAi.splitSourceDirs != null && hostAi.splitSourceDirs.length > 0) {
+                            ai.splitSourceDirs = hostAi.splitSourceDirs;
+                            ai.splitPublicSourceDirs = hostAi.splitPublicSourceDirs != null
+                                    ? hostAi.splitPublicSourceDirs : hostAi.splitSourceDirs;
+                            ai.splitNames = hostAi.splitNames;
+                        }
+                        if (ai.nativeLibraryDir == null || ai.nativeLibraryDir.isEmpty()) {
+                            ai.nativeLibraryDir = hostAi.nativeLibraryDir;
+                        }
+                    }
+                } catch (Throwable ignored) {
+                } finally {
+                    sInHostLookup.set(Boolean.FALSE);
+                }
+            }
+            File[] extractedSos = extractedLibDir.listFiles();
+            if (extractedSos != null && extractedSos.length > 0) {
+                ai.nativeLibraryDir = extractedLibDir.getAbsolutePath();
+            }
         }
-        ai.processName = BPackageManagerService.fixProcessName(ai.packageName, ai.processName);
+        ai.processName = BPackageManagerService.fixProcessName(p.packageName, ai.packageName);
         ai.publicSourceDir = sourceDir;
         ai.sourceDir = sourceDir;
-        ai.mExtras = p.mExtras.appId;
+        if (p.mExtras != null) {
+            ai.uid = p.mExtras.appId;
+        }
+        if (GmsCore.isGoogleAppOrService(p.packageName)) {
+            ai.flags |= ApplicationInfo.FLAG_SYSTEM | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP;
+        }
         if (BuildCompat.isL()) {
             BRApplicationInfoL.get(ai)._set_primaryCpuAbi(Build.CPU_ABI);
-            BRApplicationInfoL.get(ai)._set_scanPublicSourceDir(BRApplicationInfoL.get(baseApplication).scanPublicSourceDir());
-            BRApplicationInfoL.get(ai)._set_scanSourceDir(BRApplicationInfoL.get(baseApplication).scanSourceDir());
+            if (baseApplication != null) {
+                BRApplicationInfoL.get(ai)._set_scanPublicSourceDir(
+                        BRApplicationInfoL.get(baseApplication).scanPublicSourceDir());
+                BRApplicationInfoL.get(ai)._set_scanSourceDir(
+                        BRApplicationInfoL.get(baseApplication).scanSourceDir());
+            }
         }
         if (BuildCompat.isN()) {
             ai.deviceProtectedDataDir = BEnvironment.getDeDataDir(p.packageName, userId).getAbsolutePath();
@@ -312,17 +397,14 @@ public class PackageManagerCompat {
     }
 
     private static boolean checkUseInstalledOrHidden(int flags, BPackageUserState state, ApplicationInfo appInfo) {
-        if (AppSystemEnv.isBlackPackage(appInfo.packageName)) return false;
-        if (!state.installed || state.hidden) {
-            return false;
-        }
-        return true;
+        if (appInfo != null && AppSystemEnv.isBlackPackage(appInfo.packageName)) return false;
+        return state.installed && !state.hidden;
     }
 
     private static void fixJar(ApplicationInfo info) {
         String APACHE_LEGACY_JAR = "/system/framework/org.apache.http.legacy.boot.jar";
         String APACHE_LEGACY_JAR_Q = "/system/framework/org.apache.http.legacy.jar";
-        Set sharedLibraryFileList = new HashSet<>();
+        Set<String> sharedLibraryFileList = new HashSet<>();
         if (BuildCompat.isQ()) {
             if (!FileUtils.isExist(APACHE_LEGACY_JAR_Q)) {
                 sharedLibraryFileList.add(APACHE_LEGACY_JAR);
@@ -340,6 +422,16 @@ public class PackageManagerCompat {
         if (ps != null) {
             AssetManager assets = BRAssetManager.get()._new();
             BRAssetManager.get(assets).addAssetPath(ps.pkg.baseCodePath);
+            if (appInfo.splitSourceDirs != null) {
+                for (String splitPath : appInfo.splitSourceDirs) {
+                    if (!TextUtils.isEmpty(splitPath)) {
+                        try {
+                            BRAssetManager.get(assets).addAssetPath(splitPath);
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                }
+            }
             Resources hostRes = context.getResources();
             return new Resources(assets, hostRes.getDisplayMetrics(), hostRes.getConfiguration());
         }
