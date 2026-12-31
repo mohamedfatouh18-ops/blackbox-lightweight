@@ -289,7 +289,8 @@ class MainActivity : LoadingActivity() {
             userList.forEach { fragmentList.add(AppsFragment.newInstance(it.id)) }
 
             currentUser = userList.firstOrNull()?.id ?: 0
-            fragmentList.add(AppsFragment.newInstance(userList.size))
+            val nextUserId = (userList.maxOfOrNull { it.id } ?: -1) + 1
+            fragmentList.add(AppsFragment.newInstance(nextUserId))
 
             mViewPagerAdapter = ViewPagerAdapter(this)
             mViewPagerAdapter.replaceData(fragmentList)
@@ -318,7 +319,7 @@ class MainActivity : LoadingActivity() {
         try {
             viewBinding.fab.setOnClickListener {
                 try {
-                    val userId = viewBinding.viewPager.currentItem
+                    val userId = currentUser
                     val intent = Intent(this, ListActivity::class.java)
                     intent.putExtra("userID", userId)
                     apkPathResult.launch(intent)
@@ -384,7 +385,13 @@ class MainActivity : LoadingActivity() {
                             val userId = data.getIntExtra("userID", 0)
                             val source = data.getStringExtra("source")
                             if (source != null) {
-                                fragmentList[userId].installApk(source)
+                                val targetFragment = fragmentList.firstOrNull { it.userID == userId }
+                                if (targetFragment != null) {
+                                    targetFragment.installApk(source)
+                                } else {
+                                    Log.e(TAG, "No app-list fragment found for virtual userId=$userId")
+                                    showErrorDialog("تعذر تحديد الملف الافتراضي رقم $userId لتثبيت التطبيق.")
+                                }
                             }
                         }
                     }
