@@ -133,11 +133,11 @@ jobs:
 
           assets = {
               "app/src/main/assets/gms/GmsCore.apk": [
-                  "https://github.com/microg/GmsCore/releases/download/v0.3.6.244735/com.google.android.gms-244735000.apk",
+                  "https://github.com/microg/GmsCore/releases/download/v0.3.6.244735/com.google.android.gms-244735012.apk",
                   "https://github.com/microg/GmsCore/releases/download/v0.3.2.240913/com.google.android.gms-240913004.apk"
               ],
               "app/src/main/assets/gms/FakeStore.apk": [
-                  "https://github.com/microg/GmsCore/releases/download/v0.3.6.244735/com.android.vending-84022600.apk",
+                  "https://github.com/microg/GmsCore/releases/download/v0.3.6.244735/com.android.vending-84022612.apk",
                   "https://github.com/microg/GmsCore/releases/download/v0.3.2.240913/com.android.vending-84022604.apk"
               ]
           }
