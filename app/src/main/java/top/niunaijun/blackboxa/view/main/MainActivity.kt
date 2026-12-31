@@ -25,6 +25,7 @@ import top.niunaijun.blackboxa.view.base.LoadingActivity
 import top.niunaijun.blackboxa.view.fake.FakeManagerActivity
 import top.niunaijun.blackboxa.view.list.ListActivity
 import top.niunaijun.blackboxa.view.setting.SettingActivity
+import top.niunaijun.blackboxa.view.virtualdevice.VirtualDeviceManagerActivity
 
 class MainActivity : LoadingActivity() {
 
@@ -405,6 +406,9 @@ class MainActivity : LoadingActivity() {
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
         try {
             when (item.itemId) {
+                R.id.virtual_device_manager -> {
+                    startActivity(Intent(this, VirtualDeviceManagerActivity::class.java))
+                }
                 R.id.main_git -> {
                     val intent =
                             Intent(
