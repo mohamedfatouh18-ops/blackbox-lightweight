@@ -51,7 +51,6 @@ public final class WebViewEnvironment {
                 try {
                     PackageInfo info = context.getPackageManager().getPackageInfo(candidate, 0);
                     if (info.applicationInfo != null
-                            && (info.applicationInfo.flags & ApplicationInfo.FLAG_ENABLED) != 0
                             && info.applicationInfo.enabled) {
                         providerPackage = candidate;
                         versionName = info.versionName;
