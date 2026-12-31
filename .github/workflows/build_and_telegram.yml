@@ -37,7 +37,7 @@ jobs:
             17
 
       - name: Setup Android SDK & NDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
 
       - name: Ensure Compatible NDK Installed
         run: |
@@ -127,16 +127,16 @@ jobs:
 
       - name: Ensure Prebuilt microG Components
         run: |
-          mkdir -p app/src/main/assets
+          mkdir -p app/src/main/assets/gms
           python3 - << 'EOF'
           import os, urllib.request
 
           assets = {
-              "app/src/main/assets/GmsCore.apk": [
+              "app/src/main/assets/gms/GmsCore.apk": [
                   "https://github.com/microg/GmsCore/releases/download/v0.3.6.244735/com.google.android.gms-244735000.apk",
                   "https://github.com/microg/GmsCore/releases/download/v0.3.2.240913/com.google.android.gms-240913004.apk"
               ],
-              "app/src/main/assets/FakeStore.apk": [
+              "app/src/main/assets/gms/FakeStore.apk": [
                   "https://github.com/microg/GmsCore/releases/download/v0.3.6.244735/com.android.vending-84022600.apk",
                   "https://github.com/microg/GmsCore/releases/download/v0.3.2.240913/com.android.vending-84022604.apk"
               ]
