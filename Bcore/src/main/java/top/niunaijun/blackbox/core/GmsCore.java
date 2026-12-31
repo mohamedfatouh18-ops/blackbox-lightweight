@@ -244,21 +244,24 @@ public class GmsCore {
     }
 
     public static InstallResult installGApps(int userId) {
+        if (userId < 0) {
+            return new InstallResult().installError("Invalid virtual profile ID: " + userId);
+        }
+
+        // Only install packages explicitly bundled with this container app.
+        // Never inspect the host phone's PackageManager for Google packages
+        // and never copy host-installed Google components into a virtual profile.
         InstallResult bundledResult = installBundledMicroG(userId);
-        if (bundledResult != null && bundledResult.success) {
+        if (bundledResult != null && bundledResult.success
+                && BlackBoxCore.get().isInstalled(GMS_PKG, userId)) {
             return bundledResult;
         }
 
-        Set<String> googleApps = new HashSet<>();
-        googleApps.addAll(GOOGLE_SERVICE);
-        googleApps.addAll(GOOGLE_APP);
-
-        InstallResult hostResult = installPackages(googleApps, userId);
-        if (!hostResult.success) {
-            uninstallGApps(userId);
-            return hostResult;
-        }
-        return hostResult;
+        return new InstallResult().installError(
+                GMS_PKG,
+                "No usable bundled microG package is available inside this container. "
+                        + "Host-phone Google services are intentionally not detected or imported."
+        );
     }
 
     public static void uninstallGApps(int userId) {
