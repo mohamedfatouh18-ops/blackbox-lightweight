@@ -271,16 +271,20 @@ public class GmsCore {
         GOOGLE_APP.remove(packageName);
     }
 
+    /**
+     * Reports actual availability only. A bundled asset is not proof that it
+     * was installed or that its services can run in the virtual environment.
+     */
     public static boolean isSupportGms() {
-        if (hasBundledAsset("gms/GmsCore.apk")) {
-            return true;
-        }
         try {
+            if (BlackBoxCore.getContext() == null) {
+                return false;
+            }
             BlackBoxCore.getPackageManager().getPackageInfo(GMS_PKG, 0);
             return true;
-        } catch (PackageManager.NameNotFoundException ignored) {
+        } catch (Throwable ignored) {
+            return hasBundledAsset("gms/GmsCore.apk");
         }
-        return true;
     }
 
     public static boolean isInstalledGoogleService(int userId) {
@@ -291,23 +295,34 @@ public class GmsCore {
         try {
             if (!isInstalledGoogleService(userId)) {
                 InstallResult res = installGApps(userId);
-                if (res == null || !res.success) {
-                    Slog.w(TAG, "Failed to auto-install GMS before Google Login for user " + userId);
+                if (res == null || !res.success || !isInstalledGoogleService(userId)) {
+                    Slog.w(TAG, "GMS is not installed for virtual user " + userId
+                            + "; refusing to report login launch success.");
+                    return false;
                 }
             }
+
             Intent intent = new Intent();
             intent.setPackage(GMS_PKG);
             intent.setComponent(new ComponentName(GMS_PKG, "org.microg.gms.auth.login.LoginActivity"));
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+
             if (BlackBoxCore.getBPackageManager().resolveActivity(intent, 0, null, userId) == null) {
                 intent = new Intent("com.google.android.gms.auth.login.LOGIN");
                 intent.setPackage(GMS_PKG);
                 intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             }
+
+            if (BlackBoxCore.getBPackageManager().resolveActivity(intent, 0, null, userId) == null) {
+                Slog.w(TAG, "No supported account-login activity found in " + GMS_PKG
+                        + " for virtual user " + userId);
+                return false;
+            }
+
             BlackBoxCore.get().startActivity(intent, userId);
             return true;
         } catch (Throwable t) {
-            Slog.e(TAG, "Failed to launch Google Login for user " + userId, t);
+            Slog.e(TAG, "Failed to launch account login for virtual user " + userId, t);
             return false;
         }
     }
