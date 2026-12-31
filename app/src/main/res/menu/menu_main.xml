@@ -4,6 +4,11 @@
 
 
     <item
+            android:id="@+id/virtual_device_manager"
+            android:title="Virtual phone profiles"
+            app:showAsAction="never" />
+
+    <item
             android:id="@+id/main_setting"
             android:title="@string/setting"
             app:showAsAction="never" />
