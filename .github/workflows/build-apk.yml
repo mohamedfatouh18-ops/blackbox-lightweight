@@ -27,8 +27,8 @@ jobs:
         python3 - <<'PY'
         import os, urllib.request
         assets = {
-            "app/src/main/assets/gms/GmsCore.apk": "https://github.com/microg/GmsCore/releases/download/v0.3.6.244735/com.google.android.gms-244735000.apk",
-            "app/src/main/assets/gms/FakeStore.apk": "https://github.com/microg/GmsCore/releases/download/v0.3.6.244735/com.android.vending-84022600.apk",
+            "app/src/main/assets/gms/GmsCore.apk": "https://github.com/microg/GmsCore/releases/download/v0.3.6.244735/com.google.android.gms-244735012.apk",
+            "app/src/main/assets/gms/FakeStore.apk": "https://github.com/microg/GmsCore/releases/download/v0.3.6.244735/com.android.vending-84022612.apk",
         }
         for path, url in assets.items():
             request = urllib.request.Request(url, headers={"User-Agent": "BlackBox-Android-Build"})
