@@ -272,23 +272,42 @@ public class GmsCore {
     }
 
     /**
-     * Reports actual availability only. A bundled asset is not proof that it
-     * was installed or that its services can run in the virtual environment.
+     * Checks GMS only in the requested BlackBox virtual profile.
+     * Deliberately never queries the host Android PackageManager and never
+     * treats an APK bundled in the host app as an installed/running service.
      */
-    public static boolean isSupportGms() {
+    public static boolean isSupportGms(int userId) {
         try {
-            if (BlackBoxCore.getContext() == null) {
+            if (userId < 0 || !BlackBoxCore.get().isInstalled(GMS_PKG, userId)) {
                 return false;
             }
-            BlackBoxCore.getPackageManager().getPackageInfo(GMS_PKG, 0);
-            return true;
-        } catch (Throwable ignored) {
-            return hasBundledAsset("gms/GmsCore.apk");
+            return BlackBoxCore.getBPackageManager().getPackageInfo(GMS_PKG, 0, userId) != null;
+        } catch (Throwable t) {
+            Slog.w(TAG, "Virtual GMS check failed for profile " + userId + ": " + t.getMessage());
+            return false;
         }
     }
 
+    /**
+     * Backward-compatible aggregate check: true only when GMS is installed
+     * in at least one BlackBox virtual profile. No host-device lookup.
+     */
+    public static boolean isSupportGms() {
+        try {
+            for (top.niunaijun.blackbox.core.system.user.BUserInfo user
+                    : BlackBoxCore.get().getUsers()) {
+                if (isSupportGms(user.id)) {
+                    return true;
+                }
+            }
+        } catch (Throwable t) {
+            Slog.w(TAG, "Virtual-only GMS availability check failed: " + t.getMessage());
+        }
+        return false;
+    }
+
     public static boolean isInstalledGoogleService(int userId) {
-        return BlackBoxCore.get().isInstalled(GMS_PKG, userId);
+        return isSupportGms(userId);
     }
 
     public static boolean launchGoogleLogin(int userId) {
