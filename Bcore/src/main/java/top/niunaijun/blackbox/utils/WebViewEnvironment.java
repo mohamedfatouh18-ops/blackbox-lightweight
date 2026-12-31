@@ -1,7 +1,6 @@
 package top.niunaijun.blackbox.utils;
 
 import android.content.Context;
-import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.os.Build;
 import android.webkit.WebView;
