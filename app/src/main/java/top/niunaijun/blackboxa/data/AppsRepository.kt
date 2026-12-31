@@ -426,10 +426,32 @@ class AppsRepository {
 
     fun launchApk(packageName: String, userId: Int, launchLiveData: MutableLiveData<Boolean>) {
         try {
-            val result = BlackBoxCore.get().launchApk(packageName, userId)
+            val core = BlackBoxCore.get()
+            val installed = core.isInstalled(packageName, userId)
+            Log.i(TAG, "Launch requested: package=$packageName userId=$userId installedInProfile=$installed")
+            if (!installed) {
+                Log.e(TAG, "Launch rejected before start: $packageName is not installed in virtual profile $userId")
+                launchLiveData.postValue(false)
+                return
+            }
+
+            val launchIntent = try {
+                BlackBoxCore.getBPackageManager().getLaunchIntentForPackage(packageName, userId)
+            } catch (lookupError: Throwable) {
+                Log.e(TAG, "Could not resolve launch intent for $packageName in profile $userId", lookupError)
+                null
+            }
+            if (launchIntent == null) {
+                Log.e(TAG, "No launcher activity resolved for package=$packageName userId=$userId")
+            } else {
+                Log.i(TAG, "Resolved launch activity: ${launchIntent.component}")
+            }
+
+            val result = core.launchApk(packageName, userId)
+            Log.i(TAG, "Launch result: package=$packageName userId=$userId success=$result")
             launchLiveData.postValue(result)
-        } catch (e: Exception) {
-            Log.e(TAG, "Error launching APK: ${e.message}")
+        } catch (e: Throwable) {
+            Log.e(TAG, "Error launching package=$packageName userId=$userId", e)
             launchLiveData.postValue(false)
         }
     }
